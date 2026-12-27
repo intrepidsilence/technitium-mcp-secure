@@ -87,8 +87,8 @@ Sensitive environment variables are cleared from `process.env` after being read.
 | `dns_enable_zone` | Enable a disabled zone |
 | `dns_disable_zone` | Disable a zone (preserves records) |
 | `dns_set_zone_options` | Update zone configuration (notify, transfer ACLs) |
-| `dns_add_record` | Add a DNS record |
-| `dns_update_record` | Update an existing record |
+| `dns_add_record` | Add a DNS record (SRV value: `priority weight port target`; CAA value: `flags tag value`) |
+| `dns_update_record` | Update an existing record (same value formats) |
 | `dns_delete_record` | Delete a record (requires `confirm: true`) |
 | `dns_block_domain` | Block a domain |
 | `dns_remove_blocked` | Remove a domain from the block list |
@@ -201,16 +201,34 @@ If you need any of these, contributions are welcome or open an issue.
 
 ## Compatibility
 
-Tested against **Technitium DNS Server v14.3** on Alpine Linux. All 36 API endpoints verified against the live v14 API.
+Every tool is tested against real **Technitium DNS Server 15.6.2 and 14.3** servers.
+
+To run the tests (macOS with [colima](https://github.com/abiosoft/colima); starts a throwaway server in its own virtual machine and stops it afterwards):
+
+```bash
+npm install
+npm run test:server
+TECHNITIUM_IMAGE=docker.io/technitium/dns-server:14.3.0 npm run test:server   # another version
+scripts/test-server.sh remove                                                 # delete the virtual machine
+```
 
 **Note:** Technitium's API paths changed between versions. If you see 404 errors, check that your server version is v14+. Earlier versions used different paths (e.g. `/api/allowedZones/list` instead of `/api/allowed/list`).
 
 ## Requirements
 
-- Node.js >= 18
+- Node.js >= 18 (below 22.12 npm prints an engine warning for `@hono/node-server`, which this server does not use)
 - Technitium DNS Server v14+
 
 ## Changelog
+
+### Unreleased
+- Updated all packages; no known security holes in them as of 2026-12-27
+- Fixed: signing in with `TECHNITIUM_PASSWORD` always failed (API tokens worked)
+- Fixed: `dns_update_record` did not change CNAME, NS, PTR and MX records; `dns_delete_record` could not delete MX records
+- Fixed: SRV and CAA records could not be added; they can now be added, changed and deleted
+- Fixed: shortened IPv6 addresses such as `2001:db8::10` were refused
+- Fixed: `dns_install_app` always failed
+- Fixed: `dns_list_records` left the zone off names with several labels and off record values, and collapsed spaces in TXT records
 
 ### v1.2.0
 - Add 19 new tools (39 total): remove/flush allowed & blocked, delete cached, enable/disable/configure/export zones, server settings management, temporary blocking disable, block list updates, app store/install/uninstall/config, DNSSEC info, update check

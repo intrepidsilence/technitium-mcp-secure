@@ -3,6 +3,8 @@ export interface TechnitiumResponse {
   response?: Record<string, unknown>;
   errorMessage?: string;
   stackTrace?: string;
+  /** Only in the answer to /api/user/login. */
+  token?: string;
 }
 
 export interface ToolDefinition {

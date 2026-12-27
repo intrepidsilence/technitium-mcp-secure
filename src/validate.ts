@@ -1,10 +1,10 @@
+import { isIP } from "node:net";
+
 // Labels may contain underscores. DNS names are not limited to hostname (LDH) syntax
 // (RFC 2181 section 11), and many record names depend on a leading underscore:
 // _dmarc (RFC 7489), selector._domainkey (RFC 6376), _service._proto SRV (RFC 2782),
 // _acme-challenge (RFC 8555), _mta-sts (RFC 8461).
 const DOMAIN_RE = /^(?:[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?\.)*[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?$/;
-const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$/;
-const IPV6_RE = /^(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$|^::$|^(?:[0-9a-fA-F]{1,4}:)*::(?:[0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{1,4}$/;
 
 export function validateDomain(domain: string): string {
   if (!domain || typeof domain !== "string") {
@@ -25,7 +25,7 @@ export function validateIp(ip: string): string {
     throw new Error("IP address is required");
   }
   const trimmed = ip.trim();
-  if (!IPV4_RE.test(trimmed) && !IPV6_RE.test(trimmed)) {
+  if (!isIP(trimmed) || trimmed.includes("%")) {
     throw new Error("Invalid IP address format");
   }
   return trimmed;
@@ -36,7 +36,7 @@ export function validateIpOrHostname(value: string): string {
     throw new Error("Server address is required");
   }
   const trimmed = value.trim();
-  if (IPV4_RE.test(trimmed) || IPV6_RE.test(trimmed)) {
+  if (isIP(trimmed)) {
     return trimmed;
   }
   if (trimmed.startsWith("https://")) {

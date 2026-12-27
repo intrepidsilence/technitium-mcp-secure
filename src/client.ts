@@ -37,12 +37,13 @@ export class TechnitiumClient {
     });
     const data = (await resp.json()) as TechnitiumResponse;
 
-    if (data.status !== "ok" || !data.response) {
+    // Login is the one call that answers at the top level, not under "response".
+    if (data.status !== "ok" || !data.token) {
       audit.logAuth("login", false, data.errorMessage);
       throw new Error("Authentication failed");
     }
 
-    this.sessionToken = data.response.token as string;
+    this.sessionToken = data.token;
     audit.logAuth("login", true);
   }
 

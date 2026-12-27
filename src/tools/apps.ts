@@ -56,9 +56,14 @@ export function appTools(client: TechnitiumClient): ToolEntry[] {
       readonly: false,
       handler: async (args) => {
         const name = validateStringLength(args.name as string, 200, "App name");
+        // The API wants the download address too; only the store's own is used.
+        const store = await client.callOrThrow("/api/apps/listStoreApps");
+        const app = (store.storeApps as Array<{ name: string; url: string }>)
+          .find((a) => a.name === name);
+        if (!app) throw new Error(`The app store has no app named '${name}'`);
         const data = await client.callOrThrow(
           "/api/apps/downloadAndInstall",
-          { name }
+          { name, url: app.url }
         );
         return JSON.stringify(
           { success: true, installed: name, ...data },

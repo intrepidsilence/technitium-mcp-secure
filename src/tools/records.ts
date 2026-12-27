@@ -2,32 +2,102 @@ import { TechnitiumClient } from "../client.js";
 import { ToolEntry } from "../types.js";
 import { validateDomain, validateRecordType, validateIp } from "../validate.js";
 
-/** Parse a BIND-format zone export into structured records */
+/** Types whose value ends in a domain name, which a zone file may write relative to the zone. */
+const NAME_VALUED = new Set(["CNAME", "NS", "PTR", "MX", "SRV"]);
+
+/** Parse a BIND-format zone export into structured records with full names */
 function parseBind(
   zone: string,
   bindText: string
 ): Array<{ name: string; ttl: number; type: string; value: string }> {
   const records: Array<{ name: string; ttl: number; type: string; value: string }> = [];
-  const origin = zone.endsWith(".") ? zone : zone + ".";
+  // In a zone file only a name that ends in a dot is complete; "a.b" means "a.b.<zone>".
+  const full = (name: string) =>
+    name === "@" ? zone : name.endsWith(".") ? name.slice(0, -1) || "." : `${name}.${zone}`;
 
   for (const raw of bindText.split("\n")) {
-    const line = raw.trim();
-    if (!line || line.startsWith(";") || line.startsWith("$")) continue;
-
-    // Format: <name> <ttl> IN <type> <rdata...>
-    const parts = line.split(/\s+/);
-    if (parts.length < 5) continue;
-    const [name, ttlStr, , type, ...rdata] = parts;
-    const ttl = parseInt(ttlStr, 10);
-    if (isNaN(ttl)) continue;
-
-    const fqdn =
-      name === "@" ? zone : name.includes(".") ? name.replace(/\.$/, "") : `${name}.${zone}`;
-
-    records.push({ name: fqdn, ttl, type, value: rdata.join(" ") });
+    // Format: <name> <ttl> IN <type> <rdata...>. The value keeps its inner spaces (TXT).
+    const m = /^(\S+)\s+(\d+)\s+IN\s+(\S+)\s+(.*?)\s*$/.exec(raw);
+    if (!m || m[1].startsWith(";") || m[1].startsWith("$")) continue;
+    const [, name, ttl, type, rdata] = m;
+    const value = NAME_VALUED.has(type) ? rdata.replace(/\S+$/, full) : rdata;
+    records.push({ name: full(name), ttl: parseInt(ttl, 10), type, value });
   }
 
   return records;
+}
+
+/** The API's field names for one record value; "new" ones for the update call. */
+function valueParams(
+  type: string,
+  value: string,
+  priority: unknown,
+  isNew = false
+): Record<string, string> {
+  const fields: Record<string, string> = {};
+  const set = (name: string, v: string) => {
+    fields[isNew ? `new${name[0].toUpperCase()}${name.slice(1)}` : name] = v;
+  };
+  switch (type) {
+    case "A":
+    case "AAAA":
+      set("ipAddress", validateIp(value));
+      break;
+    case "CNAME":
+      // A name has one CNAME, so the update call takes the new value as plain "cname".
+      fields.cname = validateDomain(value);
+      break;
+    case "NS":
+      set("nameServer", validateDomain(value));
+      break;
+    case "PTR":
+      set("ptrName", validateDomain(value));
+      break;
+    case "MX":
+      set("exchange", validateDomain(value));
+      if (priority !== undefined) set("preference", String(priority));
+      break;
+    case "TXT":
+      set("text", value);
+      break;
+    case "SRV": {
+      const m = /^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)$/.exec(value.trim());
+      if (!m) throw new Error("SRV value must be: priority weight port target (e.g. '10 5 5060 sip.example.com')");
+      set("priority", m[1]);
+      set("weight", m[2]);
+      set("port", m[3]);
+      set("target", validateDomain(m[4].replace(/\.$/, "")));
+      break;
+    }
+    case "CAA": {
+      const m = /^(\d+)\s+(\w+)\s+"?([^"]*)"?$/.exec(value.trim());
+      if (!m) throw new Error("CAA value must be: flags tag value (e.g. '0 issue letsencrypt.org')");
+      set("flags", m[1]);
+      set("tag", m[2]);
+      set("value", m[3]);
+      break;
+    }
+    default:
+      throw new Error(`${type} records are not supported by this tool; use the Technitium web console.`);
+  }
+  return fields;
+}
+
+/** The API identifies an MX record by exchange and preference; look the preference up when it was not given. */
+async function mxPriority(
+  client: TechnitiumClient,
+  zone: string,
+  domain: string,
+  exchange: string,
+  given: unknown
+): Promise<unknown> {
+  if (given !== undefined) return given;
+  const data = await client.callOrThrow("/api/zones/records/get", { zone, domain });
+  const matches = (data.records as Array<{ type: string; rData: { exchange?: string; preference?: number } }>)
+    .filter((r) => r.type === "MX" && r.rData.exchange?.toLowerCase() === validateDomain(exchange));
+  if (matches.length === 0) throw new Error(`No MX record for '${domain}' points to '${exchange}'`);
+  if (matches.length > 1) throw new Error(`Several MX records for '${domain}' point to '${exchange}'; pass priority`);
+  return matches[0].rData.preference;
 }
 
 export function recordTools(client: TechnitiumClient): ToolEntry[] {
@@ -146,7 +216,6 @@ export function recordTools(client: TechnitiumClient): ToolEntry[] {
                 "MX",
                 "NS",
                 "PTR",
-                "SOA",
                 "SRV",
                 "TXT",
                 "CAA",
@@ -156,7 +225,7 @@ export function recordTools(client: TechnitiumClient): ToolEntry[] {
             value: {
               type: "string",
               description:
-                "Record value (IP for A/AAAA, hostname for CNAME/MX/NS, text for TXT)",
+                "Record value (IP for A/AAAA, hostname for CNAME/MX/NS/PTR, text for TXT, 'priority weight port target' for SRV, 'flags tag value' for CAA)",
             },
             ttl: {
               type: "number",
@@ -169,7 +238,7 @@ export function recordTools(client: TechnitiumClient): ToolEntry[] {
             },
             priority: {
               type: "number",
-              description: "Priority for MX records",
+              description: "Priority for MX records (default: 10)",
             },
           },
           required: ["zone", "domain", "type", "value"],
@@ -191,25 +260,7 @@ export function recordTools(client: TechnitiumClient): ToolEntry[] {
 
         if (args.ttl) params.ttl = String(args.ttl);
 
-        if (recType === "A" || recType === "AAAA") {
-          params.ipAddress = validateIp(value);
-        } else if (recType === "CNAME") {
-          params.cname = validateDomain(value);
-        } else if (recType === "NS") {
-          params.nameServer = validateDomain(value);
-        } else if (recType === "PTR") {
-          params.ptrName = validateDomain(value);
-        } else if (recType === "MX") {
-          params.exchange = validateDomain(value);
-          if (args.priority) params.preference = String(args.priority);
-        } else if (recType === "TXT") {
-          params.text = value;
-        } else if (recType === "SRV") {
-          params.target = value;
-          if (args.priority) params.priority = String(args.priority);
-        } else if (recType === "CAA") {
-          params.value = value;
-        }
+        Object.assign(params, valueParams(recType, value, args.priority ?? 10));
 
         const data = await client.callOrThrow(
           "/api/zones/records/add",
@@ -229,7 +280,7 @@ export function recordTools(client: TechnitiumClient): ToolEntry[] {
             domain: { type: "string", description: "Current domain name" },
             type: {
               type: "string",
-              enum: ["A", "AAAA", "CNAME", "MX", "NS", "PTR", "TXT"],
+              enum: ["A", "AAAA", "CNAME", "MX", "NS", "PTR", "TXT", "SRV", "CAA"],
               description: "Record type",
             },
             value: { type: "string", description: "Current record value" },
@@ -239,6 +290,11 @@ export function recordTools(client: TechnitiumClient): ToolEntry[] {
               description: "New domain name (to rename)",
             },
             ttl: { type: "number", description: "New TTL in seconds" },
+            priority: {
+              type: "number",
+              description: "Current MX priority; only needed when several MX records share a mail server",
+            },
+            newPriority: { type: "number", description: "New MX priority" },
           },
           required: ["zone", "domain", "type", "value", "newValue"],
         },
@@ -262,19 +318,15 @@ export function recordTools(client: TechnitiumClient): ToolEntry[] {
         const value = args.value as string;
         const newValue = args.newValue as string;
 
-        if (recType === "A" || recType === "AAAA") {
-          params.ipAddress = validateIp(value);
-          params.newIpAddress = validateIp(newValue);
-        } else if (recType === "CNAME") {
-          params.cname = validateDomain(value);
-          params.newCname = validateDomain(newValue);
-        } else if (recType === "MX") {
-          params.exchange = validateDomain(value);
-          params.newExchange = validateDomain(newValue);
-        } else if (recType === "TXT") {
-          params.text = value;
-          params.newText = newValue;
-        }
+        const priority =
+          recType === "MX"
+            ? await mxPriority(client, zone, domain, value, args.priority)
+            : undefined;
+        Object.assign(
+          params,
+          valueParams(recType, value, priority),
+          valueParams(recType, newValue, args.newPriority ?? priority, true)
+        );
 
         const data = await client.callOrThrow(
           "/api/zones/records/update",
@@ -313,7 +365,11 @@ export function recordTools(client: TechnitiumClient): ToolEntry[] {
             },
             value: {
               type: "string",
-              description: "Record value to delete (IP for A/AAAA, etc)",
+              description: "Record value to delete, written as for dns_add_record",
+            },
+            priority: {
+              type: "number",
+              description: "MX priority; only needed when several MX records share a mail server",
             },
             confirm: {
               type: "boolean",
@@ -347,25 +403,11 @@ export function recordTools(client: TechnitiumClient): ToolEntry[] {
           type: recType,
         };
 
-        if (recType === "A" || recType === "AAAA") {
-          params.ipAddress = validateIp(value);
-        } else if (recType === "CNAME") {
-          params.cname = value;
-        } else if (recType === "MX") {
-          params.exchange = value;
-        } else if (recType === "TXT") {
-          params.text = value;
-        } else if (recType === "NS") {
-          params.nameServer = value;
-        } else if (recType === "PTR") {
-          params.ptrName = validateDomain(value);
-        } else {
-          // SRV and CAA deletes need several fields (priority/weight/port/target,
-          // flags/tag/value) that this tool's single `value` cannot carry yet.
-          throw new Error(
-            `Deleting ${recType} records is not supported by this tool yet; use the Technitium web console.`
-          );
-        }
+        const priority =
+          recType === "MX"
+            ? await mxPriority(client, zone, domain, value, args.priority)
+            : undefined;
+        Object.assign(params, valueParams(recType, value, priority));
 
         const data = await client.callOrThrow(
           "/api/zones/records/delete",
