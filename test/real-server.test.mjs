@@ -161,6 +161,26 @@ test("two MX records for one mail server need the priority", async () => {
   assert.ok(now.some((x) => x.type === "MX" && x.value === "1 mail.check.example"));
 });
 
+test("a record's comment is not part of its value", async () => {
+  const api = async (path, fields) => {
+    const r = await fetch(`${process.env.TEST_TECHNITIUM_URL}/api/${path}`, { method: "POST", body: new URLSearchParams(fields) });
+    const j = await r.json();
+    assert.equal(j.status, "ok", j.errorMessage);
+    return j;
+  };
+  const { token } = await api("user/login", { user: "admin", pass: "admin" });
+  const comments = 'Cluster managed; do not "update"';
+  const add = (fields) => api("zones/records/add", { token, zone, ttl: "300", comments, ...fields });
+  await add({ domain: `noted.${zone}`, type: "NS", nameServer: `ns9.${zone}` });
+  await add({ domain: `noted-a.${zone}`, type: "A", ipAddress: "192.0.2.9" });
+  await add({ domain: `noted-t.${zone}`, type: "TXT", text: 'v=1; p="x"' });
+  const value = async (name) => (await records()).find((r) => r.name === `${name}.${zone}`)?.value;
+  assert.equal(await value("noted"), `ns9.${zone}`);
+  assert.equal(await value("noted-a"), "192.0.2.9");
+  assert.equal(await value("noted-t"), '"v=1; p=\\"x\\""');
+  assert.match((await records()).find((r) => r.type === "SOA").value, /^\S+ hostadmin\.\S+ \d+ /);
+});
+
 test("the rate limit stops a run of deletions", async () => {
   const tries = [];
   for (let i = 0; i < 6; i++) tries.push(await raw("dns_flush_blocked"));

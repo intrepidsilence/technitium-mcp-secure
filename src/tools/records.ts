@@ -16,11 +16,17 @@ function parseBind(
     name === "@" ? zone : name.endsWith(".") ? name.slice(0, -1) || "." : `${name}.${zone}`;
 
   for (const raw of bindText.split("\n")) {
-    // Format: <name> <ttl> IN <type> <rdata...>. The value keeps its inner spaces (TXT).
-    const m = /^(\S+)\s+(\d+)\s+IN\s+(\S+)\s+(.*?)\s*$/.exec(raw);
+    // Format: <name> <ttl> IN <type> <rdata...> [;comment]. The value keeps its inner spaces (TXT),
+    // and a ";" inside quotes belongs to it.
+    const m = /^(\S+)\s+(\d+)\s+IN\s+(\S+)\s+((?:"(?:\\.|[^"\\])*"|[^";])*)/.exec(raw);
     if (!m || m[1].startsWith(";") || m[1].startsWith("$")) continue;
-    const [, name, ttl, type, rdata] = m;
-    const value = NAME_VALUED.has(type) ? rdata.replace(/\S+$/, full) : rdata;
+    const [, name, ttl, type] = m;
+    const rdata = m[4].trim();
+    const value = NAME_VALUED.has(type)
+      ? rdata.replace(/\S+$/, full)
+      : type === "SOA"
+        ? rdata.replace(/^(\S+)(\s+)(\S+)/, (_, ns, gap, mail) => full(ns) + gap + full(mail))
+        : rdata;
     records.push({ name: full(name), ttl: parseInt(ttl, 10), type, value });
   }
 

@@ -228,6 +228,7 @@ scripts/test-server.sh remove                                                 # 
 - Fixed: SRV and CAA records could not be added; they can now be added, changed and deleted
 - Fixed: shortened IPv6 addresses such as `2001:db8::10` were refused
 - Fixed: `dns_install_app` always failed
+- Fixed: `dns_list_records` put a record's comment into its value
 - Fixed: `dns_list_records` left the zone off names with several labels and off record values, and collapsed spaces in TXT records
 
 ### v1.2.0
